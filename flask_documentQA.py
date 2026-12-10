@@ -1,12 +1,19 @@
-from flask import Flask, render_template, request, jsonify
-from langchain.chains import RetrievalQA
-from langchain.document_loaders import TextLoader, PyPDFLoader
-from langchain.embeddings import OpenAIEmbeddings
-from langchain.text_splitter import RecursiveCharacterTextSplitter
-from langchain.vectorstores import Chroma
-from langchain import OpenAI
+from functools import cache
+
+from flask import Flask, jsonify, render_template, request
+
+from rag import build_qa_chain, build_store, load_pdf, load_text
 
 app = Flask(__name__)
+
+
+@cache
+def get_chain():
+    # Built on the first request, so this works with both "python flask_documentQA.py" and "flask run"
+    documents = (load_text("2020_state_of_the_union.txt", title="Donald Trump's 2020 State of the Union address")
+                 + load_pdf("cats.pdf", title="'The Domestic Cat', a scientific book chapter"))
+    store = build_store(documents, collection_name="2020_state_of_the_union_cats")
+    return build_qa_chain(store)
 
 
 @app.route("/")
@@ -16,33 +23,20 @@ def index():
 
 @app.route('/get_response', methods=['POST'])
 def get_response():
-    data = request.get_json()  # Get the JSON data from the request body
-    user_input = data.get('input')  # Extract the 'input' field from the JSON data
+    data = request.get_json(silent=True) or {}
+    user_input = str(data.get('input', '')).strip()
+    if not user_input:
+        return jsonify({'error': 'Please type a question.'}), 400
 
-    # Process the user input and generate a bot response using your existing code
-    bot_response = chain.run(user_input)
+    try:
+        bot_response = get_chain().invoke(user_input)
+    except Exception as e:
+        app.logger.exception("Failed to answer %r", user_input)
+        return jsonify({'error': f'Something went wrong: {e}'}), 500
 
-    # Return the bot response as a JSON response
-    response_data = {'reply': bot_response}
-    return jsonify(response_data)
+    return jsonify({'reply': bot_response})
 
 
 if __name__ == "__main__":
-    loader = TextLoader('./2020_state_of_the_union.txt', encoding="utf-8")
-    documents = loader.load()
-
-    text_splitter = RecursiveCharacterTextSplitter(chunk_size=1000, chunk_overlap=400)
-
-    texts = text_splitter.split_documents(documents)
-
-    embeddings = OpenAIEmbeddings()
-
-    loader = PyPDFLoader("cats.pdf")
-    pages = loader.load_and_split()
-
-    store = Chroma.from_documents(texts + pages, embeddings, collection_name="2020_state_of_the_union_cats")
-
-    llm = OpenAI(temperature=0)
-    chain = RetrievalQA.from_chain_type(llm, retriever=store.as_retriever())
-
+    get_chain()  # build the vector store up front, rather than on the first question
     app.run()

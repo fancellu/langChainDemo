@@ -39,88 +39,106 @@ First, we need our LLM. We'll use OpenAI and set `temperature=0` because we want
 
 ```python
 # action.py
-from langchain.llms import OpenAI
+from langchain_openai import ChatOpenAI
 
 # The "brain" of our agent.
-llm = OpenAI(temperature=0)
+llm = ChatOpenAI(model="gpt-4.1-mini", temperature=0)
 ```
 This is the same [LLM Wrapper](01_llm_wrappers_.md) we've been using all along. It will power the agent's decision-making process.
 
 #### Step 2: The Toolbox
 
-Next, we need to give our agent its tools. LangChain provides a simple `load_tools` function to get pre-built tools. We'll give our agent a Wikipedia search tool and a math tool.
+Next, we need to give our agent its tools. A tool is just a Python function with the `@tool` decorator. The agent reads the function's name, its arguments and its docstring to decide when to use it, so a clear docstring matters.
+
+Here is a simplified version of the Wikipedia tool from [`tools.py`](../tools.py):
+
+```python
+# tools.py
+import wikipedia
+from langchain_core.tools import tool
+
+@tool
+def wikipedia_search(query: str) -> str:
+    """Look up a person, place or topic on Wikipedia and return a summary of the best match."""
+    title = wikipedia.search(query, results=1)[0]
+    return wikipedia.page(title, auto_suggest=False).summary
+```
+
+`tools.py` also has a `calculator` tool. LLMs are notoriously bad at arithmetic, so instead of letting the LLM guess, the calculator works the answer out exactly in Python.
 
 ```python
 # action.py
-from langchain.agents import load_tools
+from tools import calculator, wikipedia_search
 
 # The agent's "toolbox"
-tools = load_tools(["wikipedia", "llm-math"], llm=llm)
+tools = [wikipedia_search, calculator]
 ```
-We are providing a list of tool names we want. The `llm-math` tool is special; it uses an LLM to turn natural language ("what is 25 times 4?") into a mathematical expression and solve it.
 
 #### Step 3: Assembling the Agent
 
-Now we combine the brain and the toolbox using `initialize_agent`. We also need to tell it which *type* of agent to be. `ZERO_SHOT_REACT_DESCRIPTION` is a great, general-purpose choice.
+Now we combine the brain and the toolbox using `create_agent`.
 
 ```python
 # action.py
-from langchain.agents import initialize_agent, AgentType
+from langchain.agents import create_agent
 
 # Assembling the agent from its components
-agent = initialize_agent(
-    tools,
-    llm,
-    agent=AgentType.ZERO_SHOT_REACT_DESCRIPTION,
-    verbose=True
-)
+agent = create_agent(llm, tools=tools)
 ```
--   `tools`: Our list of tools.
 -   `llm`: Our reasoning engine.
--   `agent=...`: The agent's "operating system" or thinking style.
--   `verbose=True`: This is fantastic for learning! It makes the agent "think out loud," showing you its entire reasoning process step-by-step.
+-   `tools`: Our list of tools.
 
 #### Running the Agent
 
-Now, let's give the agent our difficult prompt and see how it does.
+Now, let's give the agent our difficult prompt and see how it does. An agent works with a list of chat messages, so we pass the question as a user message. The result holds every message from the run, and printing them all shows the agent's work step by step.
 
 ```python
 # action.py
 prompt = "When was the 3rd president of the USA born? What is that year cubed?"
 
-agent.run(prompt)
+result = agent.invoke({"messages": [{"role": "user", "content": prompt}]})
+
+for message in result["messages"]:
+    message.pretty_print()
 ```
 
 **Example Output (you'll see something like this):**
 ```text
-> Entering new AgentExecutor chain...
-Thought: I need to find the birth year of the 3rd US president and then calculate the cube of that year.
-Action: wikipedia
-Action Input: 3rd president of the USA
-Observation: Thomas Jefferson (April 13, 1743 – July 4, 1826) was an American statesman...
-Thought: I have the birth year, 1743. Now I need to cube it.
-Action: llm-math
-Action Input: 1743^3
-Observation: Answer: 5267856407
-Thought: I now know the final answer.
-Final Answer: The 3rd president of the USA, Thomas Jefferson, was born in 1743. That year cubed is 5267856407.
-
-> Finished chain.
+================================ Human Message =================================
+When was the 3rd president of the USA born? What is that year cubed?
+================================== Ai Message ==================================
+Tool Calls:
+  wikipedia_search
+  Args:
+    query: 3rd president of the USA
+================================= Tool Message =================================
+Name: wikipedia_search
+Thomas Jefferson (April 13, 1743 – July 4, 1826) was an American statesman...
+================================== Ai Message ==================================
+Tool Calls:
+  calculator
+  Args:
+    expression: 1743**3
+================================= Tool Message =================================
+Name: calculator
+5295319407
+================================== Ai Message ==================================
+The 3rd president of the USA, Thomas Jefferson, was born in 1743. That year cubed is 5,295,319,407.
 ```
 
-Success! The agent correctly identified the two sub-problems, used the right tool for each one, and combined the results into a perfect final answer.
+Success! The agent correctly identified the two sub-problems, used the right tool for each one, and combined the results into a correct final answer.
 
-### How an Agent "Thinks": The ReAct Framework
+### How an Agent "Thinks": The ReAct Loop
 
-What you just saw in the `verbose` output is the agent's thought process. The `ZERO_SHOT_REACT_DESCRIPTION` agent type uses a framework called **ReAct**, which stands for **Reason, Act, Observe**.
+What you just saw is the agent's thought process. It follows a pattern called **ReAct**, which stands for **Reason + Act**.
 
-It’s a loop that mimics how a human would solve a problem:
+It's a loop that mimics how a human would solve a problem:
 
-1.  **Reason (Thought):** The agent looks at the problem and thinks, "What is the first logical step I should take to solve this?"
-2.  **Act (Action):** Based on its thought, it chooses a tool from its toolbox and decides what input to give that tool.
-3.  **Observe (Observation):** It runs the tool and gets a result. This is the new piece of information it has to work with.
+1.  **Reason:** The LLM looks at the problem and everything learned so far, and decides what to do next.
+2.  **Act:** If it needs more information, it replies with a *tool call*: which tool to use and what input to give it. (This is the "Ai Message" with "Tool Calls" above.)
+3.  **Observe:** LangChain runs the tool and sends the result back to the LLM. (The "Tool Message".)
 
-The agent repeats this loop—Reason, Act, Observe—until it has gathered enough information to answer the original question.
+The agent repeats this loop until the LLM replies with a plain answer instead of a tool call.
 
 Let's visualize this loop for our example:
 
@@ -132,50 +150,48 @@ sequenceDiagram
     participant Calc as Calculator Tool
 
     User->>Agent: "When was 3rd president born? What is that year cubed?"
-    Agent->>Agent: **Thought:** I need the birth year first.
-    Agent->>Wiki: **Action:** Search for "3rd president of the USA"
-    Wiki-->>Agent: **Observation:** "Thomas Jefferson was born in 1743..."
-    Agent->>Agent: **Thought:** Great, I have 1743. Now I need to cube it.
-    Agent->>Calc: **Action:** Calculate "1743^3"
-    Calc-->>Agent: **Observation:** "5267856407"
-    Agent->>Agent: **Thought:** I have all the pieces. I can give the final answer.
-    Agent-->>User: **Final Answer:** "Thomas Jefferson was born in 1743. That year cubed is 5267856407."
+    Agent->>Agent: **Reason:** I need the birth year first.
+    Agent->>Wiki: **Act:** Search for "3rd president of the USA"
+    Wiki-->>Agent: **Observe:** "Thomas Jefferson was born in 1743..."
+    Agent->>Agent: **Reason:** Great, I have 1743. Now I need to cube it.
+    Agent->>Calc: **Act:** Calculate "1743**3"
+    Calc-->>Agent: **Observe:** "5295319407"
+    Agent->>Agent: **Reason:** I have all the pieces. I can give the final answer.
+    Agent-->>User: **Final Answer:** "Thomas Jefferson was born in 1743. That year cubed is 5,295,319,407."
 ```
 
 This simple loop allows the agent to break down complex, multi-step problems into a series of smaller, manageable tasks.
 
 ### Planning for More Complex Tasks
 
-The ReAct framework is great for simple, sequential problems. But what about a task like, "Plan a 3-day trip to Paris and create a budget"? This requires more than just reacting; it requires a high-level *plan*.
+The ReAct loop is great for simple, sequential problems. But what about a task like, "Plan a 3-day trip to Paris and create a budget"? This requires more than just reacting; it requires a high-level *plan*.
 
-LangChain also has more advanced agents for these scenarios. One such type is a **Plan and Execute Agent**.
+One answer is the **Plan and Execute** pattern. As the name suggests, it works in two phases:
+1.  **Planner:** First, an LLM creates a step-by-step plan to solve the problem (e.g., "1. Search for popular attractions. 2. Group them by location. 3. Estimate travel and food costs.").
+2.  **Executor:** Then, an agent carries out each step in the plan, using its tools as needed.
 
-As the name suggests, it works in two phases:
-1.  **Planner:** First, it creates a step-by-step plan to solve the problem (e.g., "1. Search for popular attractions. 2. Group them by location. 3. Estimate travel and food costs.").
-2.  **Executor:** Then, it executes each step in the plan, using its tools as needed.
-
-Setting this up is similar. We give it tools, but we also explicitly define a `planner` and an `executor`.
+[`plan.py`](../plan.py) builds this from pieces you already know. The planner uses `with_structured_output`, which makes the LLM reply with a Python object (here a list of steps) instead of free text:
 
 ```python
 # plan.py
-# (Setup for tools and model is done here)
-...
+class Plan(BaseModel):
+    steps: list[str] = Field(description="The steps to take, in order. Each step is a single action.")
 
-planner = load_chat_planner(model)
-executor = load_agent_executor(model, tools, verbose=True)
+planner = llm.with_structured_output(Plan)
+plan = planner.invoke(f"Make a short step-by-step plan to answer this question. Do not answer it yet.\n\nQuestion: {prompt}")
 
-agent = PlanAndExecute(planner=planner, executor=executor, verbose=True)
-
-agent.run("Where are the next summer olympics going to be hosted? What is the population of that country, squared?")
+executor = create_agent(llm, tools=[web_search, wikipedia_search, calculator])
+for step in plan.steps:
+    ...  # give the executor the step, plus the results of the steps before it
 ```
-You don't need to master this right away. The key takeaway is that LangChain provides different agent types for different kinds of problems, from simple reactive tasks to complex, planned-out projects.
+You don't need to master this right away. The key takeaway is that agents can be combined with other building blocks for different kinds of problems, from simple reactive tasks to complex, planned-out projects.
 
 ### What We've Learned and a Look Back
 
 In this chapter, we've given our LLM hands and feet, turning it into a true problem-solver:
 -   **Agents** use an LLM's reasoning to decide what actions to take.
 -   **Tools** are the functions an agent can call, allowing it to interact with the world (search, calculate, etc.).
--   The **ReAct** framework (Reason, Act, Observe) is a common and powerful thinking process for agents.
+-   The **ReAct** loop (Reason, Act, Observe) is how agents decide which tool to use next.
 -   For more complex problems, there are advanced agents that can create and execute multi-step **plans**.
 
 Congratulations! You've made it through the core concepts of the LangChain framework. From the basic [LLM Wrappers](01_llm_wrappers_.md) to the complex reasoning of Agents, you've seen the fundamental building blocks for creating powerful and intelligent applications.

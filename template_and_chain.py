@@ -1,31 +1,29 @@
-from langchain import PromptTemplate
-# LLM Chain=Prompt+LLM
-from langchain.chains import LLMChain
-from langchain.llms import HuggingFaceHub
-from langchain.llms import OpenAI
+from langchain_core.output_parsers import StrOutputParser
+from langchain_core.prompts import PromptTemplate
+from langchain_openai import ChatOpenAI
+
+from config import OPENAI_MODEL
 
 if __name__ == '__main__':
-    # Simple prompt to OpenAI
-    template = "You are a naming consultant for new companies. What is a good name for a company that makes {product}?"
+    llm = ChatOpenAI(model=OPENAI_MODEL, temperature=0.9)
 
+    # A chain = prompt template -> LLM -> output parser, joined together with |
+    template = ("You are a naming consultant for new companies. "
+                "What is a good name for a company that makes {product}? Reply with just the name.")
     prompt = PromptTemplate.from_template(template)
 
-    llm = OpenAI(temperature=0.9)
+    # StrOutputParser turns the chat model's reply message into a plain string
+    chain = prompt | llm | StrOutputParser()
 
-    chain = LLMChain(llm=llm, prompt=prompt)
+    print(chain.invoke({"product": "colorful socks"}))
 
-    print(chain.run("colorful socks"))
+    print(chain.invoke({"product": "Digital pianos"}))
 
-    print(chain.run("Digital pianos"))
+    # A template can have several variables
+    template2 = ("You are a naming consultant for new companies. "
+                 "What is a good name for a {company} that makes {product}? Reply with just the name.")
+    prompt2 = PromptTemplate.from_template(template2)
 
-    # More complex prompt to flan
-    template2 = "You are a naming consultant for new companies. What is a good name for a {company} that makes {product}?"
+    chain2 = prompt2 | llm | StrOutputParser()
 
-    prompt2 = PromptTemplate.from_template((template2))
-
-    llm2 = HuggingFaceHub(repo_id="google/flan-t5-base", model_kwargs={"temperature": 0.9, "max_length": 64})
-    # https://huggingface.co/google/flan-t5-base
-
-    chain2 = LLMChain(llm=llm2, prompt=prompt2)
-
-    print(chain.run({"company": "AI Startup", "product": "large language models"}))
+    print(chain2.invoke({"company": "AI Startup", "product": "large language models"}))

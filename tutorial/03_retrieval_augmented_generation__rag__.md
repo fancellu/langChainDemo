@@ -28,33 +28,41 @@ Let's build this step-by-step in code.
 
 #### Step 1: Loading Documents
 
-LangChain has many "Document Loaders" for all kinds of file types, like text files, PDFs, and CSVs. For this example, we'll use a simple `TextLoader`.
+LangChain represents every piece of text it works with as a `Document`: the text itself (`page_content`) plus some `metadata`, such as which file it came from. Loading a plain text file is just a matter of reading it into a `Document`.
 
 ```python
-# documentQA.py
-from langchain.document_loaders import TextLoader
+# rag.py
+from pathlib import Path
+from langchain_core.documents import Document
 
 # Load the text from the file
-loader = TextLoader('./2020_state_of_the_union.txt', encoding="utf-8")
-documents = loader.load()
+path = "2020_state_of_the_union.txt"
+documents = [Document(page_content=Path(path).read_text(encoding="utf-8"),
+                      metadata={"source": path, "title": "Donald Trump's 2020 State of the Union address"})]
 ```
 Here, `documents` is a list containing the content of our text file. It's as if we've opened the book.
+
+The `title` matters more than it looks. The speech itself never says who gave it or when: it just starts "THE PRESIDENT: Thank you very much". Later we'll send each chunk to the LLM labelled with its title. Without that label, asking "What did Trump say?" gets the answer "I don't know", because nothing the LLM sees mentions Trump.
+
+> For a PDF, `rag.py` uses the `pypdf` library to make one `Document` per page, so an answer can be traced back to a page number. The Flask version of the app loads a PDF about cats this way.
 
 #### Step 2: Splitting the Document into Chunks
 
 Now, we need to break our long document into smaller pieces. A `RecursiveCharacterTextSplitter` is great for this. It tries to split text by paragraphs, then sentences, and so on, to keep related pieces of text together.
 
 ```python
-# documentQA.py
-from langchain.text_splitter import RecursiveCharacterTextSplitter
+# rag.py
+from langchain_text_splitters import RecursiveCharacterTextSplitter
 
 # Create the splitter
-text_splitter = RecursiveCharacterTextSplitter(chunk_size=1000, chunk_overlap=200)
+text_splitter = RecursiveCharacterTextSplitter(chunk_size=500, chunk_overlap=100)
 
 # Split the document into chunks
 texts = text_splitter.split_documents(documents)
 ```
-We've set `chunk_size` to 1000 characters and added a small `chunk_overlap` to ensure we don't lose context between chunks. We've just torn our book into neatly organized index cards.
+We've set `chunk_size` to 500 characters and added a small `chunk_overlap` to ensure we don't lose context between chunks. We've just torn our book into neatly organized index cards.
+
+Chunk size is a trade-off. Each chunk is searched by its overall meaning, so a one-line fact inside a big chunk about something else can get lost. With 1000-character chunks, "What is a Maine Coon?" missed the one sentence in the cats PDF that mentions them; with 500, it's found easily. Chunks that are too small lose their surrounding context instead.
 
 #### Step 3: Storing Chunks in a Vector Store
 
@@ -66,74 +74,107 @@ This is the most magical part. We need a way to search our text chunks based on 
 Let's create the embeddings and store our chunks in Chroma.
 
 ```python
-# documentQA.py
-from langchain.embeddings import OpenAIEmbeddings
-from langchain.vectorstores import Chroma
+# rag.py
+from langchain_chroma import Chroma
+from langchain_openai import OpenAIEmbeddings
 
 # Create the embedding model
-embeddings = OpenAIEmbeddings()
+embeddings = OpenAIEmbeddings(model="text-embedding-3-small")
 
-# Store the document chunks in a Chroma vector store
-store = Chroma.from_documents(texts, embeddings, collection_name="sotu_2020")
+# A Chroma vector store, saved in the chroma_db folder
+store = Chroma(collection_name="2020_state_of_the_union",
+               embedding_function=embeddings,
+               persist_directory="chroma_db")
+
+# Embed the chunks and store them
+store.add_documents(texts)
 ```
-This single line, `Chroma.from_documents`, does a lot of work! It takes each text chunk, uses `OpenAIEmbeddings` to turn it into a vector, and then stores that vector in the `Chroma` database. Our searchable index is now complete!
+`add_documents` does a lot of work! It takes each text chunk, uses `OpenAIEmbeddings` to turn it into a vector, and then stores that vector in the `Chroma` database. Our searchable index is now complete!
+
+Embedding costs money (a little), so `rag.py` only does this step when the collection is empty. The next time you run the program, the vectors are already saved in the `chroma_db` folder. Delete that folder if you change the documents.
 
 #### Step 4: Building the Q&A Chain
 
-Finally, we assemble everything into a chain. LangChain provides a pre-built chain specifically for this purpose called `RetrievalQA`. It knows exactly how to handle the "retrieve, then generate" logic.
+Finally, we assemble everything into a chain, using the same `|` pipes we met in [Chapter 2](02_chains_.md). First, a prompt with two blanks: one for the retrieved text and one for the question.
 
 ```python
-# documentQA.py
-from langchain import OpenAI
-from langchain.chains import RetrievalQA
+# rag.py
+from langchain_core.prompts import ChatPromptTemplate
+
+prompt = ChatPromptTemplate.from_messages([
+    ("system", "Answer the question using only the context below. "
+               "If the answer is not in the context, say that you don't know.\n\n"
+               "Context:\n{context}"),
+    ("human", "{question}"),
+])
+```
+
+Then the chain itself:
+
+```python
+# rag.py
+from langchain_core.output_parsers import StrOutputParser
+from langchain_core.runnables import RunnablePassthrough
+from langchain_openai import ChatOpenAI
 
 # The LLM to generate the answer
-llm = OpenAI(temperature=0)
+llm = ChatOpenAI(model="gpt-4.1-mini", temperature=0)
 
-# The chain that connects our components
-chain = RetrievalQA.from_chain_type(llm, retriever=store.as_retriever())
+# A retriever searches the vector store for the chunks most similar to the question
+retriever = store.as_retriever(search_kwargs={"k": 6})
+
+def format_docs(docs):
+    # Label each chunk with the document it came from
+    return "\n\n".join(f"[From: {doc.metadata['title']}]\n{doc.page_content}" for doc in docs)
+
+chain = (
+    {"context": retriever | format_docs, "question": RunnablePassthrough()}
+    | prompt
+    | llm
+    | StrOutputParser()
+)
 ```
-We've given the chain our [LLM Wrapper](01_llm_wrappers_.md) and a `retriever` (which is just a way of telling it how to search our Chroma vector store).
+The first step is a dictionary that fills both blanks from the one question you pass in. `context` sends the question to the retriever and joins the chunks it finds into one block of text, each labelled with its document's title. `question` uses `RunnablePassthrough()`, which just passes the question through unchanged.
 
 Now, we can ask questions!
 
 ```python
 # documentQA.py
 question = "What did the president say about healthcare?"
-response = chain.run(question)
+response = chain.invoke(question)
 
 print(response)
 ```
 **Example Output:**
 ```text
- The president said that he has made a commitment to Americans with pre-existing conditions that they will always be protected, and that he will always protect patients with pre-existing conditions. He also mentioned a plan that would reduce the cost of health insurance and prescription drugs.
+The president said that he has made a commitment to Americans with pre-existing conditions that they will always be protected, and that he will always protect patients with pre-existing conditions. He also mentioned a plan that would reduce the cost of health insurance and prescription drugs.
 ```
 The answer is specific and based directly on the content of the State of the Union address, not on the LLM's general knowledge. We've successfully built an open-book Q&A bot!
 
 ### How RAG Works Under the Hood
 
-The `RetrievalQA` chain handles a complex sequence of events for you automatically. Let's visualize what happens when you call `chain.run(question)`.
+Let's visualize what happens when you call `chain.invoke(question)`.
 
 ```mermaid
 sequenceDiagram
     participant You as Your Code
-    participant RAGChain as RetrievalQA Chain
+    participant RAGChain as RAG Chain
     participant VStore as Vector Store (Chroma)
     participant LLM as LLM Wrapper (OpenAI)
 
-    You->>RAGChain: .run("What about healthcare?")
+    You->>RAGChain: .invoke("What about healthcare?")
     RAGChain->>VStore: Finds relevant documents for<br>"What about healthcare?"
-    VStore-->>RAGChain: Returns top 3 most similar chunks
+    VStore-->>RAGChain: Returns top 6 most similar chunks
     RAGChain->>LLM: Sends prompt:<br>"Context: [Chunk 1, Chunk 2, ...]<br>Question: What about healthcare?"
-    LLM-->>RAGChain: Returns text answer based on context
+    LLM-->>RAGChain: Returns answer based on context
     RAGChain-->>You: Returns final answer string
 ```
-1.  **You Call `.run()`**: You ask your question.
-2.  **Chain Queries the Vector Store**: The `RetrievalQA` chain takes your question and sends it to the vector store's retriever. The retriever first converts your question into an embedding (a vector).
-3.  **Vector Store Finds Relevant Chunks**: The vector store searches its database for the text chunks whose vectors are most similar to your question's vector. It returns these chunks to the chain.
-4.  **Chain Builds a New Prompt**: This is the "Augmented" part of RAG. The chain takes the relevant chunks it retrieved and combines them with your original question into a single, large prompt. It's essentially saying to the LLM, "Using only the following information `[...chunks...]`, please answer this question: `What about healthcare?`"
+1.  **You Call `.invoke()`**: You ask your question.
+2.  **Chain Queries the Vector Store**: The chain sends your question to the retriever. The retriever first converts your question into an embedding (a vector).
+3.  **Vector Store Finds Relevant Chunks**: The vector store searches its database for the text chunks whose vectors are most similar to your question's vector, and returns them.
+4.  **Chain Builds a New Prompt**: This is the "Augmented" part of RAG. The chain combines the retrieved chunks with your original question into a single, large prompt. It's essentially saying to the LLM, "Using only the following information `[...chunks...]`, please answer this question: `What about healthcare?`"
 5.  **Chain Sends Prompt to LLM**: The chain sends this new, context-rich prompt to the LLM.
-6.  **LLM Generates Answer**: The LLM generates an answer based *only* on the context it was given, which ensures the answer is grounded in your document.
+6.  **LLM Generates Answer**: The LLM generates an answer based on the context it was given, which keeps the answer grounded in your document.
 7.  **Chain Returns the Result**: You get a clean, final answer back.
 
 ### What We've Learned and What's Next
@@ -142,7 +183,7 @@ In this chapter, you've unlocked one of the most practical and powerful patterns
 
 -   **Retrieval-Augmented Generation (RAG)** allows an LLM to answer questions about your private data.
 -   The process involves **Loading** documents, **Splitting** them into chunks, **Storing** them in a Vector Store, and finally **Retrieving** them to answer questions.
--   The `RetrievalQA` chain is a convenient way to assemble all these components.
+-   A chain built with `|` assembles all these components: retriever, prompt, LLM and output parser.
 
 Our Q&A bot is incredibly powerful, but it has one major limitation: it's forgetful. If you ask a follow-up question, it has no idea what you talked about before. Each question is treated as a completely new conversation.
 

@@ -1,25 +1,16 @@
-from langchain import OpenAI
-from langchain.chains import RetrievalQA
-from langchain.document_loaders import TextLoader
-from langchain.embeddings import OpenAIEmbeddings
-from langchain.text_splitter import RecursiveCharacterTextSplitter
-from langchain.vectorstores import Chroma
+from rag import build_qa_chain, build_store, load_text
 
 if __name__ == '__main__':
-    loader = TextLoader('./2020_state_of_the_union.txt', encoding="utf-8")
-    documents = loader.load()
+    documents = load_text("2020_state_of_the_union.txt", title="Donald Trump's 2020 State of the Union address")
 
-    text_splitter = RecursiveCharacterTextSplitter(chunk_size=1000, chunk_overlap=400)
+    # Splits the document into chunks, embeds them and stores them in Chroma (first run only)
+    store = build_store(documents, collection_name="2020_state_of_the_union")
 
-    texts = text_splitter.split_documents(documents)
+    chain = build_qa_chain(store)
 
-    embeddings = OpenAIEmbeddings()
-
-    store = Chroma.from_documents(texts, embeddings, collection_name="2020_state_of_the_union")
-
-    llm = OpenAI(temperature=0)
-    chain = RetrievalQA.from_chain_type(llm, retriever=store.as_retriever())
-
+    print('Ask about the 2020 State of the Union address. Type "exit" to quit.')
     while True:
         my_input = input("> ")
-        print(chain.run(my_input))
+        if my_input == "exit":
+            break
+        print(chain.invoke(my_input))

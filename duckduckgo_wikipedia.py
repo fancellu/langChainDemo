@@ -1,14 +1,24 @@
-from langchain.agents import load_tools, initialize_agent, AgentType
-from langchain.llms import OpenAI
+from datetime import date
+
+from langchain.agents import create_agent
+from langchain_openai import ChatOpenAI
+
+from config import OPENAI_MODEL
+from tools import web_search, wikipedia_search
 
 if __name__ == '__main__':
-    prompt = "Where are the next summer olympics going to be hosted? What is the population of that country ?"
+    prompt = "Where are the next summer olympics going to be hosted? What is the population of that country?"
 
     # We don't want it to get creative!
-    llm = OpenAI(temperature=0)
+    llm = ChatOpenAI(model=OPENAI_MODEL, temperature=0)
 
-    tools = load_tools(["ddg-search", "wikipedia"])
+    # Two tools: web search for current events, Wikipedia for background facts
+    # The model only knows what was true when it was trained, so tell it today's date;
+    # otherwise it may answer "next" with an event that has already happened
+    agent = create_agent(llm, tools=[web_search, wikipedia_search],
+                         system_prompt=f"Today's date is {date.today():%d %B %Y}.")
 
-    agent = initialize_agent(tools, llm, agent=AgentType.ZERO_SHOT_REACT_DESCRIPTION, verbose=True)
+    result = agent.invoke({"messages": [{"role": "user", "content": prompt}]})
 
-    print(agent.run(prompt))
+    for message in result["messages"]:
+        message.pretty_print()

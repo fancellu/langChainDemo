@@ -1,13 +1,12 @@
-import os
+from langchain_openai import ChatOpenAI
 
-from langchain.llms import OpenAI
+from config import OPENAI_MODEL
 
 if __name__ == '__main__':
-    openai_api_key = os.environ["OPENAI_API_KEY"]
-    print(openai_api_key)
-    llm = OpenAI(temperature=0.9)
-    prompt = "What would be a good company name for a company than makes colorful socks?"
+    # A high temperature makes the answers more varied (more "creative")
+    llm = ChatOpenAI(model=OPENAI_MODEL, temperature=0.9)
+    prompt = "What would be a good company name for a company that makes colorful socks? Reply with just the name."
 
-    result = llm.generate([prompt] * 2)
-    for company_name in result.generations:
-        print(company_name[0].text)
+    # batch() sends several prompts at once; here the same prompt twice, to show the variety
+    for reply in llm.batch([prompt] * 2):
+        print(reply.content)

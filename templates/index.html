@@ -25,6 +25,7 @@
             border: 1px solid #ddd;
             padding: 10px;
             overflow-y: scroll;
+            white-space: pre-wrap; /* keep the line breaks in replies, e.g. bullet lists */
         }
         #user-input {
             width: 100%;
@@ -59,7 +60,11 @@
 
         function appendMessage(sender, message) {
             const messageElement = document.createElement('div');
-            messageElement.innerHTML = `<strong>${sender}:</strong> ${message}`;
+            // textContent, not innerHTML: replies may contain text that looks like HTML
+            const senderElement = document.createElement('strong');
+            senderElement.textContent = `${sender}: `;
+            messageElement.appendChild(senderElement);
+            messageElement.appendChild(document.createTextNode(message));
             chatBox.appendChild(messageElement);
             chatBox.scrollTop = chatBox.scrollHeight;
         }
@@ -80,15 +85,18 @@
                 })
                 .then(response => response.json())
                 .then(data => {
-                    const botReply = data.reply;
-                    appendMessage('Bot', botReply);
+                    if (data.error) {
+                        appendMessage('Error', data.error);
+                    } else {
+                        appendMessage('Bot', data.reply);
+                    }
                 })
-                .catch(error => console.error('Error:', error));
+                .catch(error => appendMessage('Error', `Could not reach the server: ${error}`));
             }
         }
 
         function handleKeyPress(event) {
-        if (event.keyCode === 13) { // Enter key
+        if (event.key === 'Enter') { // Enter key
             event.preventDefault(); // Prevent the default behavior (line break)
             sendMessage(); // Call the function to send the user message
         }

@@ -1,23 +1,22 @@
-from langchain import PromptTemplate, OpenAI, LLMChain
-from langchain.chains import SimpleSequentialChain
+from langchain_core.output_parsers import StrOutputParser
+from langchain_core.prompts import PromptTemplate
+from langchain_openai import ChatOpenAI
+
+from config import OPENAI_MODEL
 
 if __name__ == '__main__':
-    llm = OpenAI(temperature=0.9)
-    # Don't try to use HF, as it doesn't support local embeddings
-    # https://github.com/hwchase17/langchain/issues/4438
-    # llm = HuggingFaceHub(repo_id="google/flan-t5-base", model_kwargs={"temperature": 0.9, "max_length": 128})
-    template = "What is a good name for a company that makes {product}?"
+    llm = ChatOpenAI(model=OPENAI_MODEL, temperature=0.9)
 
-    first_prompt = PromptTemplate.from_template(template)
+    name_prompt = PromptTemplate.from_template(
+        "What is a good name for a company that makes {product}? Reply with just the name.")
+    name_chain = name_prompt | llm | StrOutputParser()
 
-    first_chain = LLMChain(llm=llm, prompt=first_prompt)
+    slogan_prompt = PromptTemplate.from_template(
+        "Write a catch phrase for the following company: {company_name}. Reply with just the catch phrase.")
+    slogan_chain = slogan_prompt | llm | StrOutputParser()
 
-    template = "Write a catch phrase for the following company: {company_name}"
+    # Chains join together like anything else: the first chain's output (a name) becomes
+    # the {company_name} input of the second chain
+    chain = name_chain | (lambda name: {"company_name": name}) | slogan_chain
 
-    second_prompt = PromptTemplate.from_template(template)
-
-    second_chain = LLMChain(llm=llm, prompt=second_prompt)
-
-    sss = SimpleSequentialChain(chains=[first_chain, second_chain], verbose=False)
-
-    print(sss.run("Gaming Mice"))
+    print(chain.invoke({"product": "Gaming mice"}))

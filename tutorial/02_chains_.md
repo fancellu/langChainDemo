@@ -20,14 +20,15 @@ The car moves from one station to the next, with each station adding something n
 
 **Chains in LangChain are exactly like this assembly line.** They let you connect different components (like prompt templates, LLMs, or other chains) in a sequence. Data flows from one step to the next, getting processed and built upon until you have your final result.
 
-### Your First, Simplest Chain: `LLMChain`
+### Your First, Simplest Chain
 
-Let's build the simplest possible assembly line. It will have just two stations:
+Let's build the simplest possible assembly line. It will have three stations:
 
 1.  A **Prompt Template** to create the instructions for our LLM.
 2.  An **LLM** to follow those instructions.
+3.  An **Output Parser** to turn the LLM's reply into plain text.
 
-The chain that connects these two is called `LLMChain`.
+In LangChain you connect stations with the `|` (pipe) symbol, a bit like pipes in a Unix shell: the output of each station flows into the next.
 
 #### Station 1: The Prompt Template
 
@@ -37,9 +38,9 @@ Let's create a template for our company naming task. Notice the `{product}` part
 
 ```python
 # template_and_chain.py
-from langchain import PromptTemplate
+from langchain_core.prompts import PromptTemplate
 
-template = "What is a good name for a company that makes {product}?"
+template = "What is a good name for a company that makes {product}? Reply with just the name."
 
 prompt_template = PromptTemplate.from_template(template)
 ```
@@ -51,34 +52,41 @@ This is the same LLM Wrapper we created in the last chapter. It's our worker, re
 
 ```python
 # template_and_chain.py
-from langchain.llms import OpenAI
+from langchain_openai import ChatOpenAI
 
 # Our "universal remote" for the OpenAI model
-llm = OpenAI(temperature=0.9)
+llm = ChatOpenAI(model="gpt-4.1-mini", temperature=0.9)
+```
+
+#### Station 3: The Output Parser
+
+As we saw in Chapter 1, a chat model replies with a message object. `StrOutputParser` pulls out just the text, so the end of our assembly line is a plain string.
+
+```python
+# template_and_chain.py
+from langchain_core.output_parsers import StrOutputParser
 ```
 
 #### Assembling the Chain
 
-Now, let's connect our two stations together using `LLMChain`. This officially creates our mini-assembly line.
+Now, let's connect our stations together with `|`. This creates our mini-assembly line.
 
 ```python
 # template_and_chain.py
-from langchain.chains import LLMChain
-
-# Create the chain, connecting the LLM and the prompt template
-name_generation_chain = LLMChain(llm=llm, prompt=prompt_template)
+# Create the chain: prompt template -> LLM -> output parser
+name_generation_chain = prompt_template | llm | StrOutputParser()
 ```
 
 And that's it! Our chain is ready to go.
 
 #### Running the Chain
 
-To run our assembly line, we call the `.run()` method. We just need to provide the value for the `{product}` blank we left in our template.
+To run our assembly line, we call `.invoke()`, the same method we used on the LLM itself. We give it a dictionary with a value for each blank in our template.
 
 ```python
 # template_and_chain.py
 # Run the chain with the product "colorful socks"
-response = name_generation_chain.run("colorful socks")
+response = name_generation_chain.invoke({"product": "colorful socks"})
 
 print(response)
 ```
@@ -86,20 +94,18 @@ print(response)
 **Example Output:**
 
 ```text
-
 Sole Mates
 ```
 The magic is that we can reuse this chain with any product!
 
 ```python
 # Run the same chain with a different product
-print(name_generation_chain.run("eco-friendly water bottles"))
+print(name_generation_chain.invoke({"product": "eco-friendly water bottles"}))
 ```
 
 **Example Output:**
 
 ```text
-
 AquaPure
 ```
 
@@ -107,30 +113,28 @@ We've created a reusable, dynamic tool instead of just a one-off prompt.
 
 ### How a Simple Chain Works Under the Hood
 
-When you call `chain.run("colorful socks")`, what's actually happening?
+When you call `chain.invoke({"product": "colorful socks"})`, what's actually happening?
 
 ```mermaid
 sequenceDiagram
     participant You as Your Code
-    participant Chain as LLMChain
     participant Prompt as Prompt Template
     participant LLM as LLM Wrapper
+    participant Parser as Output Parser
 
-    You->>Chain: .run("colorful socks")
-    Chain->>Prompt: Formats prompt with input<br>product = "colorful socks"
-    Prompt-->>Chain: Returns formatted string<br>"What is a good name... for colorful socks?"
-    Chain->>LLM: Sends formatted prompt
-    LLM-->>Chain: Returns LLM's text response<br>"Sole Mates"
-    Chain-->>You: Returns final text
+    You->>Prompt: .invoke({"product": "colorful socks"})
+    Prompt->>LLM: Formatted prompt<br>"What is a good name... for colorful socks?"
+    LLM->>Parser: Reply message<br>AIMessage(content="Sole Mates")
+    Parser-->>You: Plain text<br>"Sole Mates"
 ```
-1.  **You Call `.run()`**: You start the assembly line by providing the input, `"colorful socks"`.
-2.  **Chain Sends Input to Template**: The `LLMChain` takes your input and sends it to the first station, the `PromptTemplate`.
-3.  **Template Formats the Prompt**: The `PromptTemplate` fills in the `{product}` blank, creating the final, complete prompt string.
-4.  **Chain Sends Prompt to LLM**: The chain takes this complete prompt and sends it to the second station, the `LLM`.
-5.  **LLM Generates Response**: The LLM does its work and generates a company name.
-6.  **Chain Returns the Result**: The chain passes the final output back to you.
+1.  **You Call `.invoke()`**: You start the assembly line by providing the input, `{"product": "colorful socks"}`.
+2.  **Template Formats the Prompt**: The `PromptTemplate` fills in the `{product}` blank, creating the final, complete prompt.
+3.  **LLM Generates Response**: The prompt flows into the LLM, which generates a company name and returns it as a message.
+4.  **Parser Extracts the Text**: The `StrOutputParser` takes the message and returns just its text, which is what you get back.
 
-### Linking Chains Together: `SimpleSequentialChain`
+Every piece—template, LLM, parser, or a whole chain—has the same `.invoke()` method. That's what lets them snap together with `|`.
+
+### Linking Chains Together
 
 Now for the really cool part. What if one assembly line isn't enough? Let's build a bigger one by connecting two chains together.
 
@@ -138,30 +142,25 @@ Our goal:
 1.  **Chain 1**: Generate a company name for a product.
 2.  **Chain 2**: Take that company name and write a slogan for it.
 
-LangChain makes this easy with a `SimpleSequentialChain`.
-
-First, we need our two separate `LLMChain`s. The first one is the `name_generation_chain` we already built.
-
-Now let's build the second one, for the slogan.
+The first chain is the `name_generation_chain` we already built. Now let's build the second one, for the slogan.
 
 ```python
 # simple_sequential_chain.py
 
 # Slogan-generating chain
-prompt_slogan = PromptTemplate.from_template("Write a catchphrase for the company: {company_name}")
-slogan_chain = LLMChain(llm=llm, prompt=prompt_slogan)
+prompt_slogan = PromptTemplate.from_template("Write a catch phrase for the following company: {company_name}")
+slogan_chain = prompt_slogan | llm | StrOutputParser()
 ```
 
 This chain expects a variable called `{company_name}`.
 
-Now, let's link them. A `SimpleSequentialChain` takes a list of chains and runs them in order. The output of the first chain automatically becomes the input for the second.
+Now, let's link them. Since chains connect with `|` just like their stations do, we can pipe one chain into the other. The only catch is that the first chain outputs a plain string (the name), while the second expects a dictionary with a `company_name` key. A small function in between does the conversion:
 
 ```python
 # simple_sequential_chain.py
-from langchain.chains import SimpleSequentialChain
 
 # The master chain that connects our two smaller chains
-overall_chain = SimpleSequentialChain(chains=[name_generation_chain, slogan_chain])
+overall_chain = name_generation_chain | (lambda name: {"company_name": name}) | slogan_chain
 ```
 
 Let's run our master chain!
@@ -170,18 +169,17 @@ Let's run our master chain!
 # simple_sequential_chain.py
 
 # Run the master chain with our product
-slogan = overall_chain.run("gaming mice")
+slogan = overall_chain.invoke({"product": "gaming mice"})
 
 print(slogan)
 ```
 
 **Example Output:**
 ```text
-
 "Precision in the Palm of Your Hand."
 ```
 
-It worked! The `SimpleSequentialChain` handled passing the company name from the first chain to the second one completely behind the scenes.
+It worked! The company name from the first chain flowed straight into the second one.
 
 ### What We've Learned and What's Next
 
@@ -189,8 +187,8 @@ In this chapter, we've moved from single LLM calls to building intelligent syste
 
 -   **Chains** are the core of LangChain, acting like assembly lines to perform complex tasks.
 -   **`PromptTemplate`** allows you to create reusable, dynamic prompts with variables.
--   **`LLMChain`** is the most fundamental chain, connecting a prompt template with an LLM.
--   **`SimpleSequentialChain`** lets you link multiple chains together, where the output of one becomes the input for the next.
+-   The **`|`** operator joins a prompt template, an LLM and an output parser into a chain.
+-   Chains join together with `|` too, so the output of one becomes the input for the next.
 
 So far, our LLM is working with the general knowledge it was trained on. But what if we want to ask questions about our *own* private data? How can we make the LLM an expert on a specific PDF document or a company's internal wiki?
 

@@ -22,27 +22,31 @@ Here's how you can create an "instance" or a copy of the OpenAI LLM.
 
 ```python
 # main.py
-from langchain.llms import OpenAI
+from langchain_openai import ChatOpenAI
 
 # We set temperature to 0.9 for more creative responses.
-llm = OpenAI(temperature=0.9)
+llm = ChatOpenAI(model="gpt-4.1-mini", temperature=0.9)
 ```
 
 In this tiny snippet, we've done two things:
-1.  We imported the `OpenAI` wrapper from LangChain.
-2.  We created our "universal remote" and called it `llm`. The `temperature=0.9` part is like a creativity dial. `0.0` is very predictable and factual, while `1.0` is highly creative and random.
+1.  We imported the `ChatOpenAI` wrapper. Each provider's wrappers live in their own small package, here `langchain-openai`.
+2.  We created our "universal remote" and called it `llm`. `model` picks which OpenAI model to use. The `temperature=0.9` part is like a creativity dial: `0.0` is very predictable and factual, while `1.0` is highly creative and random.
+
+> In the real `main.py` the model name comes from [`config.py`](../config.py). Providers retire old models every so often, and keeping the name in one place means only one line to change when that happens.
 
 Now, let's use our `llm` object to ask a question!
 
 ```python
 # main.py
-prompt = "What would be a good company name for a company that makes colorful socks?"
+prompt = "What would be a good company name for a company that makes colorful socks? Reply with just the name."
 
 # The "call" button on our universal remote
-response = llm(prompt)
+response = llm.invoke(prompt)
 
-print(response)
+print(response.content)
 ```
+
+`invoke()` returns a *message* object rather than a bare string, because chat models can return more than text (we'll see tool calls in a later chapter). The text is in `.content`.
 
 When you run this, the `llm` object sends your prompt to OpenAI's servers, gets the answer, and hands it back to you.
 
@@ -62,20 +66,21 @@ Notice how we change the setup, but the way we *use* the LLM stays exactly the s
 
 ```python
 # hf.py
-from langchain.llms import HuggingFaceHub
+from langchain_huggingface import ChatHuggingFace, HuggingFaceEndpoint
 
 # Set up the remote for a different "brand" of LLM
-llm = HuggingFaceHub(repo_id="google/flan-t5-xxl")
+endpoint = HuggingFaceEndpoint(repo_id="Qwen/Qwen3-30B-A3B-Instruct-2507")
+llm = ChatHuggingFace(llm=endpoint)
 
-prompt = "translate English to German: How old are you?"
+prompt = "Translate English to German: How old are you? Reply with only the translation."
 
 # The "call" button is the same!
-response = llm(prompt)
+response = llm.invoke(prompt)
 
-print(response)
+print(response.content)
 ```
 
-We swapped `OpenAI` for `HuggingFaceHub` and provided a `repo_id` (which is just the model's name on the Hugging Face website). But the most important part—the `llm(prompt)` call—remains identical. You don't need to learn a new way to call the model.
+We swapped `ChatOpenAI` for `ChatHuggingFace` and provided a `repo_id` (which is just the model's name on the Hugging Face website). But the most important part—the `llm.invoke(prompt)` call—remains identical. You don't need to learn a new way to call the model.
 
 **Example Output:**
 
@@ -83,11 +88,11 @@ We swapped `OpenAI` for `HuggingFaceHub` and provided a `repo_id` (which is just
 Wie alt bist du?
 ```
 
-You've just switched from an OpenAI model to a Google model running on Hugging Face without changing your core logic. That's the power of the universal remote!
+You've just switched from an OpenAI model to an open-source model running on Hugging Face without changing your core logic. That's the power of the universal remote!
 
 ### How It Works Under the Hood
 
-What is LangChain actually doing when you write `llm(prompt)`? It seems simple, but the wrapper is handling a few important steps for you.
+What is LangChain actually doing when you write `llm.invoke(prompt)`? It seems simple, but the wrapper is handling a few important steps for you.
 
 Let's visualize the process.
 
@@ -97,19 +102,19 @@ sequenceDiagram
     participant Wrapper as LangChain LLM Wrapper
     participant Provider as LLM Provider API (e.g., OpenAI)
 
-    You->>Wrapper: llm("Name a sock company.")
-    Wrapper->>Provider: Formats & sends API request<br>{"prompt": "Name a sock company.", "max_tokens": 256}
-    Provider->>Wrapper: Returns complex API response<br>{"choices": [{"text": "\n\nSocktastic!"}], ...}
-    Wrapper->>You: Parses response & returns clean text<br>"Socktastic!"
+    You->>Wrapper: llm.invoke("Name a sock company.")
+    Wrapper->>Provider: Formats & sends API request<br>{"model": "gpt-4.1-mini", "messages": [{"role": "user", "content": "Name a sock company."}]}
+    Provider->>Wrapper: Returns complex API response<br>{"choices": [{"message": {"content": "Socktastic!"}}], ...}
+    Wrapper->>You: Parses response & returns a message<br>AIMessage(content="Socktastic!")
 ```
 
 Here’s the step-by-step breakdown:
-1.  **You Call the Wrapper:** Your code calls the `llm` object with a simple string of text (your prompt).
+1.  **You Call the Wrapper:** Your code calls `llm.invoke()` with a simple string of text (your prompt).
 2.  **Wrapper Formats the Request:** The wrapper knows exactly how the underlying provider (like OpenAI or Hugging Face) wants to receive the prompt. It packages your text into a formal API request, adding any parameters you specified, like `temperature`.
 3.  **Wrapper Makes the API Call:** The wrapper sends this formatted request over the internet to the LLM provider's servers.
 4.  **Provider Returns a Response:** The provider's server processes the request and sends back a detailed response, usually in a complex format called JSON.
 5.  **Wrapper Parses the Response:** This is a key step! The wrapper sifts through the complex JSON to find the actual text answer you care about.
-6.  **Wrapper Returns Clean Text:** The wrapper gives you back a simple, clean string, hiding all the messy API details.
+6.  **Wrapper Returns a Clean Message:** The wrapper gives you back a simple message object (with the text in `.content`), hiding all the messy API details.
 
 All this complexity is managed for you by the LLM Wrapper, leaving you with a clean and simple interface.
 
